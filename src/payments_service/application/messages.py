@@ -3,7 +3,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-MAX_ATTEMPTS = 3
+from payments_service.domain.types import MAX_ATTEMPTS as MAX_ATTEMPTS
 
 
 class JobKind(StrEnum):

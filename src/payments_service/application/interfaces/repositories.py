@@ -16,7 +16,14 @@ class PaymentCreation:
 
 
 class PaymentRepository(Protocol):
-    async def create(self, key: str, data: PaymentData) -> PaymentCreation: ...
+    async def create(self, key: str, data: PaymentData) -> PaymentCreation:
+        """Store the payment and its first outbox job atomically in the caller's transaction.
+
+        An identical replay returns the original receipt without adding a job.
+        Reusing the key with different data raises IdempotencyConflict.
+        """
+        ...
+
     async def get(self, payment_id: UUID) -> Payment | None: ...
     async def get_for_processing(self, message: PaymentJob) -> Payment | None: ...
 

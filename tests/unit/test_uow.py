@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from payments_service.application.errors import StorageError, StorageUnavailable
+from payments_service.application.errors import RejectedData, StorageError, StorageUnavailable
 from payments_service.infrastructure.postgres.uow import SqlAlchemyUnitOfWork
 
 
@@ -32,5 +32,5 @@ async def test_rollback_failure_does_not_turn_a_permanent_error_into_a_retry() -
     with pytest.raises(StorageError) as exc:
         async with SqlAlchemyUnitOfWork(session):
             raise original
-    assert not isinstance(exc.value, StorageUnavailable)
+    assert not isinstance(exc.value, StorageUnavailable | RejectedData)
     assert exc.value.__cause__ is original

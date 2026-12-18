@@ -59,7 +59,12 @@ def register_exception_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(HTTPException)
     async def http_error(_request: Request, exc: HTTPException) -> JSONResponse:
-        codes = {401: "UNAUTHORIZED", 413: "PAYLOAD_TOO_LARGE", 422: "VALIDATION_ERROR"}
+        codes = {
+            401: "UNAUTHORIZED",
+            413: "PAYLOAD_TOO_LARGE",
+            415: "UNSUPPORTED_MEDIA_TYPE",
+            422: "VALIDATION_ERROR",
+        }
         code = codes.get(exc.status_code, f"HTTP_{exc.status_code}")
         return _problem(exc.status_code, code, str(exc.detail), exc.headers)
 

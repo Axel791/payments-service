@@ -24,7 +24,7 @@ router = APIRouter(
     name="create_payment",
     status_code=status.HTTP_202_ACCEPTED,
     response_model=PaymentReceipt,
-    responses={202: {"headers": ACCEPTED_HEADERS}, **problem_responses(409, 413)},
+    responses={202: {"headers": ACCEPTED_HEADERS}, **problem_responses(409, 413, 415)},
     openapi_extra={"requestBody": PAYMENT_BODY},
 )
 @with_receipt_headers

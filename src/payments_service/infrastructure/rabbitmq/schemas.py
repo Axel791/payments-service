@@ -1,5 +1,5 @@
 import json
-from typing import Self
+from typing import Literal, Self
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -9,6 +9,14 @@ from payments_service.application.messages import JobKind, PaymentJob
 from payments_service.utils.json import reject_duplicate_keys
 
 EVENT_TYPE = {JobKind.PROCESS: "payment.process.v1", JobKind.DEAD: "payment.dead.v1"}
+
+
+class QuarantineNotice(BaseModel):
+    type: Literal["payment.invalid.v1"] = "payment.invalid.v1"
+    reason_code: Literal["INVALID_MESSAGE", "PAYMENT_DATA_ERROR"]
+    digest: str
+    payment_id: UUID | None = None
+    attempt_no: int | None = None
 
 
 class PaymentEnvelope(BaseModel):

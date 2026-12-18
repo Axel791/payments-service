@@ -6,7 +6,7 @@ from faststream.rabbit import RabbitBroker, RabbitQueue
 from pamqp.commands import Basic
 
 from payments_service.application.messages import JobKind, PaymentJob
-from payments_service.infrastructure.rabbitmq.schemas import PaymentEnvelope
+from payments_service.infrastructure.rabbitmq.schemas import PaymentEnvelope, QuarantineNotice
 from payments_service.infrastructure.rabbitmq.topology import DEAD, EXCHANGE, NEW
 
 log = logging.getLogger(__name__)
@@ -44,13 +44,13 @@ class RabbitPublisher:
             (monotonic() - started) * 1000,
         )
 
-    async def quarantine(self, fingerprint: str) -> None:
+    async def quarantine(self, notice: QuarantineNotice) -> None:
         # Do not reflect arbitrary incoming bytes or headers into the dead letter queue.
         await self._send(
-            {"type": "payment.invalid.v1", "reason_code": "INVALID_MESSAGE", "digest": fingerprint},
+            notice.model_dump(mode="json", exclude_none=True),
             DEAD,
-            fingerprint,
-            fingerprint,
+            notice.digest,
+            str(notice.payment_id) if notice.payment_id else notice.digest,
         )
 
     async def _send(

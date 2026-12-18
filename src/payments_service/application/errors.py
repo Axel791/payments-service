@@ -20,3 +20,7 @@ class StorageError(Exception):
 
 class StorageUnavailable(StorageError):
     """The operation may be retried after a temporary failure."""
+
+
+class RejectedData(StorageError):
+    """The stored operation violates a data constraint. Replaying it cannot repair the row."""

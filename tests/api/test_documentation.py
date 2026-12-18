@@ -62,7 +62,7 @@ async def test_local_swagger_embeds_the_payment_contract(api_key: str) -> None:
     create = document["paths"]["/api/v1/payments"]["post"]
     details = document["paths"]["/api/v1/payments/{payment_id}"]["get"]
     assert create["security"] == details["security"] == [{"ApiKey": []}]
-    for operation, statuses in [(create, (409, 413)), (details, (404,))]:
+    for operation, statuses in [(create, (409, 413, 415)), (details, (404,))]:
         for status in (401, 422, 500, 503, *statuses):
             content = operation["responses"][str(status)]["content"]
             assert set(content) == {"application/problem+json"}

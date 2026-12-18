@@ -64,6 +64,11 @@ def parse_payment(body: bytes) -> CreatePaymentRequest:
 async def read_create_payment(request: Request, idempotency_key: IdempotencyKey) -> CreatePayment:
     if len(request.headers.getlist(IDEMPOTENCY_KEY)) != 1:
         raise HTTPException(422, "A single valid Idempotency-Key is required.")
+    content_types = request.headers.getlist("Content-Type")
+    if len(content_types) > 1 or (
+        content_types and content_types[0].partition(";")[0].strip().lower() != "application/json"
+    ):
+        raise HTTPException(415, "Use a single application/json Content-Type.")
     body = bytearray()
     async for chunk in request.stream():
         if len(body) + len(chunk) > MAX_BODY_BYTES:

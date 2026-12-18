@@ -6,7 +6,14 @@ from uuid import UUID
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from payments_service.domain.errors import InvalidDecision
-from payments_service.domain.types import Amount, Currency, Description, Status, WebhookUrl
+from payments_service.domain.types import (
+    MAX_ATTEMPTS,
+    Amount,
+    Currency,
+    Description,
+    Status,
+    WebhookUrl,
+)
 
 
 class Action(StrEnum):
@@ -44,21 +51,26 @@ class Payment(PaymentData):
     status: Status = Status.PENDING
     created_at: AwareDatetime
     processed_at: AwareDatetime | None = None
-    attempts_done: int = Field(default=0, ge=0)
+    attempts_done: int = Field(default=0, ge=0, le=MAX_ATTEMPTS)
     notified_at: AwareDatetime | None = None
 
     @model_validator(mode="after")
     def consistent_result(self) -> Self:
         if (self.status is Status.PENDING) != (self.processed_at is None):
             raise ValueError("A terminal payment requires a processing time")
-        if self.notified_at is not None and (self.processed_at is None or not self.attempts_done):
-            raise ValueError("A notification requires a completed attempt")
+        if self.processed_at is not None and self.processed_at < self.created_at:
+            raise ValueError("Processing cannot precede payment creation")
+        if self.notified_at is not None:
+            if self.processed_at is None or not self.attempts_done:
+                raise ValueError("A notification requires a completed attempt")
+            if self.notified_at < self.processed_at:
+                raise ValueError("Notification cannot precede processing")
         return self
 
     def action(self, attempt: int) -> Action:
         if self.notified_at is not None or attempt <= self.attempts_done:
             return Action.ALREADY_HANDLED
-        if attempt != self.attempts_done + 1:
+        if attempt > MAX_ATTEMPTS or attempt != self.attempts_done + 1:
             return Action.INVALID
         if self.status is Status.PENDING:
             return Action.PROCESS

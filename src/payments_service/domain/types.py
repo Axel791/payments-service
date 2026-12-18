@@ -1,8 +1,10 @@
 from decimal import Decimal
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Final
 
 from pydantic import Field
+
+MAX_ATTEMPTS: Final = 3
 
 
 class Status(StrEnum):
