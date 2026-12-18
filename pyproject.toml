@@ -1,0 +1,80 @@
+[project]
+name = "payments-service"
+version = "0.1.0"
+description = "Asynchronous payment processing with transactional outbox"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "fastapi>=0.120,<1",
+    "pydantic>=2.11,<3",
+    "pydantic-settings>=2.10,<3",
+    "sqlalchemy[asyncio]>=2.0.42,<2.1",
+    "asyncpg>=0.30,<1",
+    "alembic>=1.16,<2",
+    "uvicorn[standard]>=0.34,<1",
+    "faststream[rabbit]>=0.6,<1",
+    "pamqp>=6,<7",
+    "aiohttp>=3.12,<4",
+    "yarl>=1.20,<2",
+    "greenlet>=3,<4",
+]
+
+[tool.poetry]
+packages = [{include = "payments_service", from = "src"}]
+
+[tool.poetry.group.dev.dependencies]
+pytest = ">=8.3"
+pytest-asyncio = ">=1.0"
+httpx = ">=0.28"
+ruff = "*"
+mypy = "*"
+import-linter = ">=2.3"
+
+[build-system]
+requires = ["poetry-core>=2.0,<3"]
+build-backend = "poetry.core.masonry.api"
+
+[tool.alembic]
+script_location = "%(here)s/migrations"
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E","F","W","I","B","UP","SIM","C4","ASYNC","TID","RUF"]
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+
+[tool.mypy]
+python_version = "3.13"
+strict = true
+plugins = ["pydantic.mypy"]
+files = ["src", "tests", "migrations", "scripts"]
+
+[[tool.mypy.overrides]]
+module = ["asyncpg.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers --strict-config"
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.importlinter]
+root_package = "payments_service"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Payment module layers"
+type = "layers"
+containers = ["payments_service.modules.payments"]
+layers = ["presentation","infrastructure","application","domain"]
+
+[[tool.importlinter.contracts]]
+name = "Payment rules and use cases are independent of transports and storage"
+type = "forbidden"
+source_modules = ["payments_service.modules.payments.domain","payments_service.modules.payments.application"]
+forbidden_modules = ["fastapi","faststream","starlette","sqlalchemy","asyncpg","aio_pika","aiohttp","alembic","payments_service.bootstrap"]
