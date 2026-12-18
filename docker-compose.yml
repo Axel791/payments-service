@@ -84,7 +84,7 @@ services:
       WEBHOOK_ALLOWED_URLS: ${WEBHOOK_ALLOWED_URLS:-}
     secrets: [DB_USER, DB_PASSWORD, RABBITMQ_USER, RABBITMQ_PASSWORD, WEBHOOK_SECRET]
     networks: [default, egress]
-    command: ["python", "-m", "payments_service.consumer"]
+    command: ["python", "-m", "payments_service.worker"]
     stop_grace_period: 25s
     depends_on:
       api:

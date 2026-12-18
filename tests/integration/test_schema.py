@@ -5,11 +5,7 @@ from sqlalchemy import insert, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from payments_service.modules.payments.infrastructure.postgres.tables import (
-    Base,
-    OutboxRow,
-    PaymentRow,
-)
+from payments_service.infrastructure.postgres.tables import Base, OutboxRow, PaymentRow
 
 type Sessions = async_sessionmaker[AsyncSession]
 

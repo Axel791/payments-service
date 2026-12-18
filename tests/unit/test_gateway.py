@@ -3,8 +3,8 @@ from uuid import UUID
 
 import pytest
 
-from payments_service.modules.payments.domain.models import Status
-from payments_service.modules.payments.infrastructure import gateway
+from payments_service.domain.types import Status
+from payments_service.infrastructure.gateways import simulated as gateway
 
 
 async def test_repeating_the_same_charge_reproduces_the_decision(

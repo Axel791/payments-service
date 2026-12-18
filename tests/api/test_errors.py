@@ -4,8 +4,10 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.exc import IntegrityError, ProgrammingError
 from sqlalchemy.exc import TimeoutError as PoolTimeout
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from payments_service.modules.payments.presentation.http.errors import register_exception_handlers
+from payments_service.api.errors import register_exception_handlers
+from payments_service.infrastructure.postgres.uow import SqlAlchemyUnitOfWork
 
 
 @pytest.mark.parametrize(
@@ -27,7 +29,8 @@ async def test_only_transient_database_errors_request_a_retry(
 
     @app.get("/test")
     async def failing_route() -> None:
-        raise error
+        async with AsyncSession() as session, SqlAlchemyUnitOfWork(session):
+            raise error
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.get("/test")

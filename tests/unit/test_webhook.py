@@ -5,8 +5,8 @@ import pytest
 from aiohttp import ThreadedResolver
 from aiohttp.abc import ResolveResult
 
-from payments_service.modules.payments.domain.errors import InvalidWebhook
-from payments_service.modules.payments.infrastructure.webhook import WebhookPolicy, _PublicResolver
+from payments_service.application.errors import InvalidWebhook
+from payments_service.infrastructure.http.security import PublicResolver, WebhookPolicy
 
 
 @pytest.mark.parametrize(
@@ -101,7 +101,7 @@ async def test_dns_checked_on_each_attempt_before_connecting(
     )
     lookup = AsyncMock(side_effect=[[public], [public, private]])
     monkeypatch.setattr(ThreadedResolver, "resolve", lookup)
-    resolver = _PublicResolver()
+    resolver = PublicResolver()
     assert await resolver.resolve("shop.example", 443) == [public]
     with pytest.raises(InvalidWebhook):
         await resolver.resolve("shop.example", 443)

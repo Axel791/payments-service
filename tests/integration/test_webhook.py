@@ -11,9 +11,11 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer as LocalServer
 
-from payments_service.modules.payments.domain.models import Payment, Status
-from payments_service.modules.payments.infrastructure import webhook
-from payments_service.modules.payments.infrastructure.webhook import WebhookClient, WebhookPolicy
+from payments_service.domain.payment import Payment
+from payments_service.domain.types import Status
+from payments_service.infrastructure.http import webhook
+from payments_service.infrastructure.http.security import WebhookPolicy
+from payments_service.infrastructure.http.webhook import WebhookClient
 
 
 def completed_payment(url: str, status: Status = Status.SUCCEEDED) -> Payment:

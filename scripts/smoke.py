@@ -13,11 +13,12 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import text
 
-from payments_service.bootstrap.database import database
-from payments_service.bootstrap.settings import ApiSettings
+from payments_service.config.settings import ApiSettings
+from payments_service.infrastructure.postgres.database import database
 
 SETTINGS = ApiSettings()
-HOOK = urlsplit(SETTINGS.webhook_test_url)
+HOOK_URL = SETTINGS.webhook_test_url.get_secret_value()
+HOOK = urlsplit(HOOK_URL)
 SECRET = Path("/run/secrets/WEBHOOK_SECRET").read_bytes().strip()
 PATH = "/api/v1/payments"
 HEADERS = {"X-API-Key": SETTINGS.api_key.get_secret_value(), "Content-Type": "application/json"}
@@ -27,7 +28,7 @@ PAYMENT: dict[str, object] = {
     "currency": "RUB",
     "description": "Order 4815",
     "metadata": {"order_id": "4815"},
-    "webhook_url": SETTINGS.webhook_test_url,
+    "webhook_url": HOOK_URL,
 }
 
 received: list[tuple[float, str, bytes]] = []

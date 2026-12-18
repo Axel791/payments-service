@@ -3,11 +3,14 @@ from secrets import token_urlsafe
 
 import httpx
 import pytest
+from fastapi import FastAPI
+from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from payments_service.bootstrap.database import database
-from payments_service.bootstrap.settings import DatabaseSettings, WorkerSettings
+from payments_service.config.settings import ApiSettings, DatabaseSettings, WorkerSettings
+from payments_service.infrastructure.postgres.database import database
+from payments_service.main import create_app
 
 
 @pytest.fixture
@@ -38,19 +41,16 @@ async def sessions() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
 
 
 @pytest.fixture
-async def client(
-    sessions: async_sessionmaker[AsyncSession], api_key: str
-) -> AsyncIterator[httpx.AsyncClient]:
-    from payments_service.main import build_api
-    from payments_service.modules.payments.infrastructure.webhook import WebhookPolicy
+async def api(sessions: async_sessionmaker[AsyncSession], api_key: str) -> AsyncIterator[FastAPI]:
+    settings = ApiSettings(app_port=8189, api_key=SecretStr(api_key))
+    app = create_app(settings)
+    async with app.router.lifespan_context(app):
+        yield app
 
-    app = build_api(
-        sessions=sessions,
-        api_key=api_key,
-        webhook_policy=WebhookPolicy(allowed_urls=(), test_url=None),
-    )
+
+@pytest.fixture
+async def client(api: FastAPI) -> AsyncIterator[httpx.AsyncClient]:
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app),
-        base_url="http://test",
+        transport=httpx.ASGITransport(app=api), base_url="http://test"
     ) as http:
         yield http

@@ -2,20 +2,28 @@ import json
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy.ext.asyncio import async_sessionmaker
+from pydantic import SecretStr
 
-from payments_service.main import build_api
-from payments_service.modules.payments.infrastructure.webhook import WebhookPolicy
-from payments_service.modules.payments.presentation.http.schemas import parse_payment
+from payments_service.api.v1.validators import parse_payment
+from payments_service.config.settings import ApiSettings
+from payments_service.main import create_app
 
 
 def docs_client(api_key: str, *, local: bool) -> AsyncClient:
-    app = build_api(
-        sessions=async_sessionmaker(),
-        api_key=api_key,
-        webhook_policy=WebhookPolicy(allowed_urls=(), test_url=None),
-        local_docs=local,
+    settings = ApiSettings(
+        app_env="local" if local else "prod",
+        log_level="INFO",
+        api_key=SecretStr(api_key),
+        app_port=8189,
+        postgres_host="unused",
+        postgres_port=5544,
+        postgres_db="unused",
+        db_user=SecretStr("unused"),
+        db_password=SecretStr("unused"),
+        webhook_allowed_urls=SecretStr("https://shop.example/hooks/payments"),
+        webhook_test_url=SecretStr(""),
     )
+    app = create_app(settings)
     return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
 
 
@@ -70,3 +78,15 @@ async def test_local_swagger_embeds_the_payment_contract(api_key: str) -> None:
         "webhook_url",
     }
     assert parse_payment(json.dumps(content["example"]).encode()).currency == "RUB"
+
+
+async def test_create_response_documents_only_the_receipt_and_http_headers(api_key: str) -> None:
+    async with docs_client(api_key, local=True) as client:
+        schema = (await client.get("/openapi.json", headers={"X-API-Key": api_key})).json()
+    post = schema["paths"]["/api/v1/payments"]["post"]
+    accepted = post["responses"]["202"]
+    assert set(accepted["headers"]) == {"Location", "Idempotent-Replayed"}
+    ref = accepted["content"]["application/json"]["schema"]["$ref"]
+    receipt = schema["components"]["schemas"][ref.split("/")[-1]]
+    assert set(receipt["properties"]) == {"payment_id", "status", "created_at"}
+    assert set(receipt["required"]) == set(receipt["properties"])

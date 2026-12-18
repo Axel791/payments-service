@@ -8,25 +8,24 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer as LocalServer
 from faststream.rabbit import RabbitBroker, RabbitQueue
+from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from payments_service.bootstrap.worker import run_worker
-from payments_service.modules.payments.domain.models import PaymentData
-from payments_service.modules.payments.infrastructure.factory import build_publisher
-from payments_service.modules.payments.infrastructure.postgres.repositories import (
-    SqlAlchemyOutboxRepository,
+from payments_service.application.messages import PaymentJob
+from payments_service.application.services.outbox import OutboxService
+from payments_service.config.settings import WorkerSettings
+from payments_service.consumers.payments import subscribe
+from payments_service.domain.payment import PaymentData
+from payments_service.infrastructure.postgres.repositories.outbox import SqlAlchemyOutboxRepository
+from payments_service.infrastructure.postgres.repositories.payment import (
     SqlAlchemyPaymentRepository,
 )
-from payments_service.modules.payments.infrastructure.rabbitmq import (
-    DEAD,
-    EXCHANGE,
-    NEW,
-    RabbitPublisher,
-    broker_for,
-    declare_topology,
-)
-from payments_service.modules.payments.infrastructure.webhook import WebhookClient, WebhookPolicy
+from payments_service.infrastructure.postgres.uow import SqlAlchemyUnitOfWork
+from payments_service.infrastructure.rabbitmq.broker import broker_for
+from payments_service.infrastructure.rabbitmq.publisher import RabbitPublisher
+from payments_service.infrastructure.rabbitmq.topology import DEAD, EXCHANGE, NEW, declare_topology
+from payments_service.worker import run_worker
 
 type Sessions = async_sessionmaker[AsyncSession]
 
@@ -67,7 +66,11 @@ async def test_missing_binding_does_not_complete_outbox(
     await queue.unbind(exchange, routing_key=target.routing())
     try:
         async with sessions() as s:
-            assert await build_publisher(s, RabbitPublisher(broker)).publish_one()
+            assert await OutboxService(
+                uow=SqlAlchemyUnitOfWork(s),
+                outbox=SqlAlchemyOutboxRepository(s),
+                publisher=RabbitPublisher(broker),
+            ).publish_one()
         async with sessions.begin() as s:
             state = await s.execute(text("SELECT published_at, publish_failures FROM outbox"))
             assert state.one() == (None, 1)
@@ -75,7 +78,11 @@ async def test_missing_binding_does_not_complete_outbox(
         await queue.bind(exchange, routing_key=target.routing())
     await asyncio.sleep(1.4)
     async with sessions() as s:
-        assert await build_publisher(s, RabbitPublisher(broker)).publish_one()
+        assert await OutboxService(
+            uow=SqlAlchemyUnitOfWork(s),
+            outbox=SqlAlchemyOutboxRepository(s),
+            publisher=RabbitPublisher(broker),
+        ).publish_one()
     first = await queue.get(timeout=3)
     assert first is not None
     assert json.loads(first.body)["message_id"] == first.message_id
@@ -97,8 +104,50 @@ async def read_dead(broker: RabbitBroker) -> dict[str, object]:
             await asyncio.sleep(0.1)
 
 
+async def test_invalid_delivery_is_requeued_when_quarantine_is_unavailable(
+    broker: RabbitBroker, broker_url: str
+) -> None:
+    dead = await broker.declare_queue(DEAD)
+    exchange = await broker.declare_exchange(EXCHANGE)
+    consumer = broker_for(broker_url)
+    publisher = RabbitPublisher(consumer)
+    failed = asyncio.Event()
+    body = b"malformed json"
+
+    async def unexpected_payment(_message: PaymentJob) -> None:
+        pytest.fail("A malformed message reached payment processing")
+
+    async def quarantine(digest: str) -> None:
+        try:
+            await publisher.quarantine(digest)
+        except Exception:
+            failed.set()
+            raise
+
+    subscribe(consumer, NEW, EXCHANGE, unexpected_payment, quarantine)
+    async with consumer:
+        await declare_topology(consumer)
+        await consumer.start()
+        await dead.unbind(exchange, routing_key=DEAD.routing())
+        try:
+            await broker.publish(
+                body, exchange=EXCHANGE, routing_key=NEW.routing(), content_type="application/json"
+            )
+            await asyncio.wait_for(failed.wait(), timeout=8)
+            assert await dead.get(fail=False, timeout=2) is None
+        finally:
+            await dead.bind(exchange, routing_key=DEAD.routing())
+
+        # No second publish from the producer. RabbitMQ must redeliver the original.
+        assert await read_dead(broker) == {
+            "type": "payment.invalid.v1",
+            "reason_code": "INVALID_MESSAGE",
+            "digest": sha256(body).hexdigest(),
+        }
+
+
 async def test_real_consumer_retries_three_times_then_dead_letters(
-    broker: RabbitBroker, sessions: Sessions, broker_url: str
+    broker: RabbitBroker, sessions: Sessions
 ) -> None:
     times: list[float] = []
     deliveries: list[tuple[str, bytes]] = []
@@ -112,20 +161,22 @@ async def test_real_consumer_retries_three_times_then_dead_letters(
     app.router.add_post("/hook", receive)
     async with LocalServer(app) as server:
         url = str(server.make_url("/hook"))
-        client = WebhookClient(WebhookPolicy(allowed_urls=(), test_url=url), secret="test-secret")
+        settings = WorkerSettings(webhook_test_url=SecretStr(url))
         async with sessions.begin() as s:
-            payment, _ = await SqlAlchemyPaymentRepository(s).create(
+            creation = await SqlAlchemyPaymentRepository(s).create(
                 "order",
                 PaymentData(
                     amount=Decimal("5"), currency="EUR", description="Book", webhook_url=url
                 ),
             )
+            payment = await SqlAlchemyPaymentRepository(s).get(creation.payment_id)
+            assert payment is not None
             first = await SqlAlchemyOutboxRepository(s).due()
             assert first is not None
         # Simulate a crash after the broker confirmed, before updating published_at.
         await RabbitPublisher(broker).publish(first)
         stop = asyncio.Event()
-        worker = asyncio.create_task(run_worker(sessions, client, broker_url, stop))
+        worker = asyncio.create_task(run_worker(settings, stop))
         try:
             dead = await read_dead(broker)
             assert dead == {
@@ -150,7 +201,7 @@ async def test_real_consumer_retries_three_times_then_dead_letters(
 
 
 async def test_invalid_messages_cannot_block_the_next_delivery(
-    broker: RabbitBroker, sessions: Sessions, broker_url: str
+    broker: RabbitBroker, sessions: Sessions
 ) -> None:
     received: list[str] = []
 
@@ -162,9 +213,9 @@ async def test_invalid_messages_cannot_block_the_next_delivery(
     app.router.add_post("/hook", receive)
     async with LocalServer(app) as server:
         url = str(server.make_url("/hook"))
-        client = WebhookClient(WebhookPolicy(allowed_urls=(), test_url=url), secret="test-secret")
+        settings = WorkerSettings(webhook_test_url=SecretStr(url))
         async with sessions.begin() as s:
-            payment, _ = await SqlAlchemyPaymentRepository(s).create(
+            creation = await SqlAlchemyPaymentRepository(s).create(
                 "ordered",
                 PaymentData(
                     amount=Decimal("1"),
@@ -173,40 +224,46 @@ async def test_invalid_messages_cannot_block_the_next_delivery(
                     webhook_url=url,
                 ),
             )
+            payment = await SqlAlchemyPaymentRepository(s).get(creation.payment_id)
+            assert payment is not None
             outbox = SqlAlchemyOutboxRepository(s)
             first = await outbox.due()
             assert first is not None
             # Keep the relay from publishing until the invalid deliveries are inspected.
             await outbox.published(first)
 
+        message_id = f"{payment.id}/payment.process.v1/1"
         envelope = {
-            "type": first.kind.value,
+            "type": "payment.process.v1",
             "payment_id": str(payment.id),
             "attempt_no": first.attempt_no,
             "reason_code": first.reason_code,
-            "message_id": first.message_id,
+            "message_id": message_id,
         }
         unknown_type = "payment.process.v99"
         unknown_id = f"{payment.id}/{unknown_type}/{first.attempt_no}"
         unknown = {**envelope, "type": unknown_type, "message_id": unknown_id}
         invalid_reason = {**envelope, "reason_code": "HOOK\x00"}
+        duplicate_type = '{"type":"payment.process.v99",' + json.dumps(envelope)[1:]
         deliveries = [
             (json.dumps(unknown).encode(), unknown_id),
-            (json.dumps(invalid_reason).encode(), first.message_id),
-            (b"broken json", first.message_id),
+            (json.dumps(invalid_reason).encode(), message_id),
+            (duplicate_type.encode(), message_id),
+            (json.dumps({**envelope, "attempt_no": "1"}).encode(), message_id),
+            (b"broken json", message_id),
         ]
-        for body, message_id in deliveries:
+        for body, identifier in deliveries:
             await broker.publish(
                 body,
                 exchange=EXCHANGE,
                 routing_key=NEW.routing(),
                 content_type="application/json",
                 persist=True,
-                message_id=message_id,
+                message_id=identifier,
                 correlation_id=str(payment.id),
             )
         stop = asyncio.Event()
-        worker = asyncio.create_task(run_worker(sessions, client, broker_url, stop))
+        worker = asyncio.create_task(run_worker(settings, stop))
         try:
             async with asyncio.timeout(12):
                 for body, _ in deliveries:
@@ -217,6 +274,22 @@ async def test_invalid_messages_cannot_block_the_next_delivery(
                     }
                 async with sessions.begin() as s:
                     assert await SqlAlchemyPaymentRepository(s).get(payment.id) == payment
+                    # A legacy row can pass the SQL check but fail domain validation.
+                    await SqlAlchemyPaymentRepository(s).create(
+                        "corrupt",
+                        PaymentData(
+                            amount=Decimal("1"), currency="EUR", description="Bad", webhook_url=url
+                        ),
+                    )
+                    await s.execute(
+                        text(
+                            "UPDATE payments SET description=:blank WHERE idempotency_key='corrupt'"
+                        ),
+                        {"blank": "\t"},
+                    )
+                quarantined = await read_dead(broker)
+                assert quarantined["type"] == "payment.invalid.v1"
+                assert quarantined["reason_code"] == "INVALID_MESSAGE"
                 assert not received
                 await RabbitPublisher(broker).publish(first)
                 while True:

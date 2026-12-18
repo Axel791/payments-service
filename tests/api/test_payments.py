@@ -278,3 +278,14 @@ async def test_lock_timeout_returns_retryable_problem_without_leaking_data(
     retry = await client.post(PAYMENTS, headers=headers, json=PAYLOAD)
     assert retry.status_code == 202
     assert "Idempotent-Replayed" not in retry.headers
+
+
+async def test_only_the_two_versioned_endpoints_are_public(
+    client: AsyncClient, headers: dict[str, str]
+) -> None:
+    for wrong in ("/payments", "/v1/payments", "/api/payments", "/api/v2/payments"):
+        assert_problem(await client.post(wrong, headers=headers, json=PAYLOAD), 404)
+        assert_problem(await client.get(f"{wrong}/{uuid4()}", headers=headers), 404)
+    unsupported = await client.delete(PAYMENTS, headers=headers)
+    assert_problem(unsupported, 405)
+    assert "POST" in unsupported.headers["Allow"]

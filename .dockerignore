@@ -6,3 +6,6 @@
 !migrations/
 **/__pycache__/
 **/*.pyc
+**/.env
+**/.env.*
+**/*.env

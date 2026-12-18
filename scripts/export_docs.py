@@ -3,7 +3,7 @@
 import sys
 from http.client import HTTPConnection
 
-from payments_service.bootstrap.settings import ApiSettings
+from payments_service.config.settings import ApiSettings
 
 settings = ApiSettings()
 if not settings.local_docs:

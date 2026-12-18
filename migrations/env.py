@@ -5,9 +5,9 @@ from sqlalchemy import Connection
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
-from payments_service.bootstrap.logging import configure_logging
-from payments_service.bootstrap.settings import DatabaseSettings
-from payments_service.modules.payments.infrastructure.postgres.tables import Base
+from payments_service.config.logging import configure_logging
+from payments_service.config.settings import DatabaseSettings
+from payments_service.infrastructure.postgres.tables import Base
 
 settings = DatabaseSettings()
 configure_logging(settings)

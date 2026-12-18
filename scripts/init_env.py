@@ -10,6 +10,12 @@ SECRETS = {"POSTGRES_PASSWORD", "DB_PASSWORD", "RABBITMQ_PASSWORD", "API_KEY", "
 
 
 def generate(profile: str, target: Path) -> None:
+    if target.resolve().is_relative_to(Path.cwd()):
+        name = target.name
+        if name in {".env.example", ".env.prod.example"} or not (
+            name.startswith(".env.") or name.endswith(".env")
+        ):
+            raise SystemExit("Use .env, .env.<profile> or <profile>.env inside the project")
     template = Path(".env.prod.example" if profile == "prod" else ".env.example")
     config = dict(
         line.split("=", 1)

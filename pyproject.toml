@@ -68,20 +68,77 @@ root_package = "payments_service"
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
-name = "Payment module layers"
-type = "layers"
-containers = ["payments_service.modules.payments"]
-layers = ["presentation","infrastructure","application","domain"]
+name = "Domain rules are independent of use cases and delivery"
+type = "forbidden"
+source_modules = ["payments_service.domain"]
+forbidden_modules = ["payments_service.application", "payments_service.utils"]
 
 [[tool.importlinter.contracts]]
-name = "Payment rules and use cases are independent of transports and storage"
+name = "Domain and application do not depend on adapters, wiring or frameworks"
 type = "forbidden"
-source_modules = ["payments_service.modules.payments.domain","payments_service.modules.payments.application"]
-forbidden_modules = ["fastapi","faststream","starlette","sqlalchemy","asyncpg","aio_pika","aiohttp","alembic","payments_service.bootstrap"]
+source_modules = ["payments_service.domain", "payments_service.application"]
+forbidden_modules = [
+    "payments_service.api", "payments_service.consumers", "payments_service.infrastructure",
+    "payments_service.config", "payments_service.container", "payments_service.main", "payments_service.worker",
+    "fastapi", "faststream", "starlette", "sqlalchemy", "asyncpg", "aio_pika", "aiohttp", "alembic", "pamqp",
+]
 
 [[tool.importlinter.contracts]]
-name = "RabbitMQ subscriber does not manage persistence or construct service clients"
+name = "API cannot reach persistence, messaging or the composition root"
 type = "forbidden"
-source_modules = ["payments_service.modules.payments.presentation.rabbitmq"]
-forbidden_modules = ["payments_service.modules.payments.infrastructure", "payments_service.bootstrap", "sqlalchemy", "asyncpg", "aiohttp"]
+source_modules = ["payments_service.api"]
+forbidden_modules = [
+    "payments_service.infrastructure", "payments_service.container", "payments_service.config",
+    "payments_service.consumers", "payments_service.main", "payments_service.worker",
+    "sqlalchemy", "asyncpg", "aiohttp", "faststream", "aio_pika",
+]
+
+[[tool.importlinter.contracts]]
+name = "API goes through services instead of requesting repository or transaction interfaces"
+type = "forbidden"
+source_modules = ["payments_service.api"]
+forbidden_modules = ["payments_service.application.interfaces", "payments_service.application.retry"]
 allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Consumer can decode envelopes but cannot own storage, publishers or process startup"
+type = "forbidden"
+source_modules = ["payments_service.consumers"]
+forbidden_modules = [
+    "payments_service.api", "payments_service.config", "payments_service.container",
+    "payments_service.main", "payments_service.worker", "payments_service.application.interfaces",
+    "payments_service.infrastructure.postgres", "payments_service.infrastructure.http",
+    "payments_service.infrastructure.gateways", "payments_service.infrastructure.rabbitmq.publisher",
+    "payments_service.infrastructure.rabbitmq.topology", "payments_service.infrastructure.rabbitmq.broker",
+    "sqlalchemy", "asyncpg", "aiohttp",
+]
+
+[[tool.importlinter.contracts]]
+name = "Adapters implement ports without constructing services or returning HTTP results"
+type = "forbidden"
+source_modules = ["payments_service.infrastructure", "payments_service.application.interfaces"]
+forbidden_modules = [
+    "payments_service.api", "payments_service.consumers", "payments_service.container",
+    "payments_service.config", "payments_service.main", "payments_service.worker",
+    "payments_service.application.services", "payments_service.application.results",
+]
+
+[[tool.importlinter.contracts]]
+name = "Settings and logging never build clients or open database connections"
+type = "forbidden"
+source_modules = ["payments_service.config"]
+forbidden_modules = [
+    "payments_service.container", "payments_service.application.services",
+    "payments_service.infrastructure.postgres", "payments_service.infrastructure.rabbitmq",
+    "payments_service.infrastructure.gateways", "payments_service.infrastructure.http.webhook",
+]
+
+[[tool.importlinter.contracts]]
+name = "Utilities are independent of application code and adapters"
+type = "forbidden"
+source_modules = ["payments_service.utils"]
+forbidden_modules = [
+    "payments_service.api", "payments_service.application", "payments_service.config",
+    "payments_service.consumers", "payments_service.container", "payments_service.domain",
+    "payments_service.infrastructure", "payments_service.main", "payments_service.worker",
+]
