@@ -4,7 +4,6 @@ from collections.abc import Mapping
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException
 
 from payments_service.modules.payments.domain.errors import (
@@ -12,6 +11,11 @@ from payments_service.modules.payments.domain.errors import (
     InvalidWebhook,
     PaymentNotFound,
 )
+from payments_service.modules.payments.infrastructure.postgres.errors import (
+    DATABASE_ERRORS,
+    is_transient,
+)
+from payments_service.modules.payments.presentation.http.schemas import Problem
 
 logger = logging.getLogger(__name__)
 
@@ -26,13 +30,13 @@ def _problem(
         status_code=status,
         media_type="application/problem+json",
         headers={"Cache-Control": "no-store", **(headers or {})},
-        content={
-            "type": "/problems/" + code.lower().replace("_", "-"),
-            "title": code.replace("_", " ").capitalize(),
-            "status": status,
-            "code": code,
-            "detail": detail,
-        },
+        content=Problem(
+            type="/problems/" + code.lower().replace("_", "-"),
+            title=code.replace("_", " ").capitalize(),
+            status=status,
+            code=code,
+            detail=detail,
+        ).model_dump(),
     )
 
 
@@ -61,13 +65,16 @@ def register_exception_handlers(app: FastAPI) -> None:
         code = codes.get(exc.status_code, f"HTTP_{exc.status_code}")
         return _problem(exc.status_code, code, str(exc.detail), exc.headers)
 
-    @app.exception_handler(SQLAlchemyError)
-    @app.exception_handler(OSError)
-    async def unavailable(_request: Request, exc: Exception) -> JSONResponse:
-        logger.warning("Database unavailable (%s)", type(exc).__name__)
-        return _problem(503, "DATABASE_UNAVAILABLE", "Retry later.", {"Retry-After": "1"})
-
     @app.exception_handler(Exception)
     async def internal_error(_request: Request, exc: Exception) -> JSONResponse:
         logger.error("Request failed (%s)", type(exc).__name__)
         return _problem(500, "INTERNAL_ERROR", "Internal server error.")
+
+    async def database_error(request: Request, exc: Exception) -> JSONResponse:
+        if not is_transient(exc):
+            return await internal_error(request, exc)
+        logger.warning("Database unavailable (%s)", type(exc).__name__)
+        return _problem(503, "DATABASE_UNAVAILABLE", "Retry later.", {"Retry-After": "1"})
+
+    for error_type in DATABASE_ERRORS:
+        app.add_exception_handler(error_type, database_error)

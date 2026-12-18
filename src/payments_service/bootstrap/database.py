@@ -1,3 +1,4 @@
+from sqlalchemy import URL
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -6,7 +7,7 @@ from sqlalchemy.ext.asyncio import (
 )
 
 
-def database(url: str) -> tuple[AsyncEngine, async_sessionmaker[AsyncSession]]:
+def database(url: URL) -> tuple[AsyncEngine, async_sessionmaker[AsyncSession]]:
     engine = create_async_engine(
         url,
         pool_pre_ping=True,

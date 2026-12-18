@@ -78,3 +78,10 @@ name = "Payment rules and use cases are independent of transports and storage"
 type = "forbidden"
 source_modules = ["payments_service.modules.payments.domain","payments_service.modules.payments.application"]
 forbidden_modules = ["fastapi","faststream","starlette","sqlalchemy","asyncpg","aio_pika","aiohttp","alembic","payments_service.bootstrap"]
+
+[[tool.importlinter.contracts]]
+name = "RabbitMQ subscriber does not manage persistence or construct service clients"
+type = "forbidden"
+source_modules = ["payments_service.modules.payments.presentation.rabbitmq"]
+forbidden_modules = ["payments_service.modules.payments.infrastructure", "payments_service.bootstrap", "sqlalchemy", "asyncpg", "aiohttp"]
+allow_indirect_imports = true

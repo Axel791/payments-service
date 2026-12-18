@@ -34,10 +34,10 @@ def test_completion_and_notification_are_separate() -> None:
         processed = payment.model_copy(update={"status": status, "processed_at": now})
         assert processed.action(1) is Action.NOTIFY
         retry = processed.model_copy(update={"attempts_done": 1})
-        assert retry.action(1) is Action.ACK
+        assert retry.action(1) is Action.ALREADY_HANDLED
         assert retry.action(2) is Action.NOTIFY
         sent = retry.model_copy(update={"notified_at": now, "attempts_done": 2})
-        assert sent.action(2) is Action.ACK
+        assert sent.action(2) is Action.ALREADY_HANDLED
 
 
 def test_attempt_ids_and_dead_letter() -> None:

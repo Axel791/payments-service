@@ -113,6 +113,7 @@ async def test_idempotency_conflict(
     }
     details = await client.get(first.headers["Location"], headers=headers)
     assert details.json()[field] == PAYLOAD[field]
+    assert details.json()["metadata"]["paid"] is True
 
 
 async def test_requires_one_valid_api_key_before_parsing_input(

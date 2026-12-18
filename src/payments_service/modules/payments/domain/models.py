@@ -15,7 +15,7 @@ class Status(StrEnum):
 class Action(StrEnum):
     PROCESS = "process"
     NOTIFY = "notify"
-    ACK = "ack"
+    ALREADY_HANDLED = "already_handled"
     INVALID = "invalid"
 
 
@@ -60,7 +60,7 @@ class Payment(PaymentData):
 
     def action(self, attempt: int) -> Action:
         if self.notified_at is not None or attempt <= self.attempts_done:
-            return Action.ACK
+            return Action.ALREADY_HANDLED
         if attempt != self.attempts_done + 1:
             return Action.INVALID
         if self.status is Status.PENDING:

@@ -1,0 +1,20 @@
+name: payments-service-prod
+x-production: &production
+  restart: unless-stopped
+  entrypoint:
+    - /bin/sh
+    - -ec
+    - |
+      [ "$$APP_ENV" = prod ] || { echo "Production requires APP_ENV=prod" >&2; exit 1; }
+      exec "$$@"
+    - check-profile
+  environment:
+    WEBHOOK_ALLOWED_URLS: ${WEBHOOK_ALLOWED_URLS:?Set the allowed HTTPS destinations}
+
+services:
+  postgres:
+    restart: unless-stopped
+  rabbitmq:
+    restart: unless-stopped
+  api: *production
+  consumer: *production

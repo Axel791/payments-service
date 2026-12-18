@@ -5,16 +5,19 @@ from sqlalchemy import Connection
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
+from payments_service.bootstrap.logging import configure_logging
 from payments_service.bootstrap.settings import DatabaseSettings
 from payments_service.modules.payments.infrastructure.postgres.tables import Base
 
-url = DatabaseSettings().database_dsn()
+settings = DatabaseSettings()
+configure_logging(settings)
+url = settings.database_url()
 
 
 def run_migrations(connection: Connection | None = None) -> None:
     context.configure(
         connection=connection,
-        url=url,
+        dialect_name=url.get_backend_name(),
         target_metadata=Base.metadata,
         literal_binds=connection is None,
     )
@@ -23,7 +26,7 @@ def run_migrations(connection: Connection | None = None) -> None:
 
 
 async def run_online() -> None:
-    engine = create_async_engine(url, poolclass=NullPool)
+    engine = create_async_engine(url, poolclass=NullPool, hide_parameters=True)
     try:
         async with engine.connect() as connection:
             await connection.run_sync(run_migrations)

@@ -10,6 +10,38 @@ from pydantic import BaseModel, Field
 
 from payments_service.modules.payments.domain.models import PaymentData, Status
 
+# Streaming validation keeps the raw decimal token, so FastAPI cannot infer the body.
+PAYMENT_BODY = {
+    "required": True,
+    "description": "Up to 64 KiB. Use a positive amount with up to 16 integer digits "
+    "and two decimal places, without an exponent.",
+    "content": {
+        "application/json": {
+            "schema": PaymentData.model_json_schema(),
+            "example": {
+                "amount": "1490.00",
+                "currency": "RUB",
+                "description": "Order 4815",
+                "metadata": {"order_id": "4815"},
+                "webhook_url": "https://shop.example/hooks/payments",
+            },
+        }
+    },
+}
+
+
+class Problem(BaseModel):
+    type: str
+    title: str
+    status: int
+    code: str
+    detail: str
+
+
+def problem_responses(*statuses: int) -> dict[int | str, dict[str, Any]]:
+    content = {"application/problem+json": {"schema": Problem.model_json_schema()}}
+    return {status: {"content": content} for status in statuses}
+
 
 class PaymentReceipt(BaseModel):
     payment_id: UUID

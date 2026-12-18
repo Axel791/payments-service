@@ -1,36 +1,55 @@
-x-app: &app
-  image: ${COMPOSE_PROJECT_NAME:-payments-service}-runtime:local
+x-runtime: &runtime
+  image: ${COMPOSE_PROJECT_NAME}-runtime
   init: true
-  restart: unless-stopped
 
-x-settings: &settings
-  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-payments}
-  WEBHOOK_ALLOWED_URLS: ${WEBHOOK_ALLOWED_URLS:-}
-  WEBHOOK_TEST_URL: ${WEBHOOK_TEST_URL:-}
+x-database: &database
+  APP_ENV: ${APP_ENV:?}
+  LOG_LEVEL: ${LOG_LEVEL:?}
+  POSTGRES_HOST: ${POSTGRES_HOST:?}
+  POSTGRES_PORT: ${POSTGRES_PORT:?}
+  POSTGRES_DB: ${POSTGRES_DB:?}
+
+x-broker: &broker
+  RABBITMQ_HOST: ${RABBITMQ_HOST:?}
+  RABBITMQ_PORT: ${RABBITMQ_PORT:?}
+  RABBITMQ_VHOST: ${RABBITMQ_VHOST:?}
 
 services:
   postgres:
     image: postgres:18-alpine
     environment:
-      POSTGRES_USER: payments
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-payments}
-      POSTGRES_DB: payments
+      PGPORT: ${POSTGRES_PORT:?}
+      POSTGRES_DB: ${POSTGRES_DB:?}
+      POSTGRES_USER_FILE: /run/secrets/POSTGRES_USER
+      POSTGRES_PASSWORD_FILE: /run/secrets/POSTGRES_PASSWORD
+    secrets: [POSTGRES_USER, POSTGRES_PASSWORD, DB_USER, DB_PASSWORD]
+    command: ["postgres", "-p", "${POSTGRES_PORT:?}", "-c", "log_error_verbosity=terse", "-c", "log_min_error_statement=panic"]
     volumes:
       - pgdata:/var/lib/postgresql
+      - ./deploy/init-db.sh:/docker-entrypoint-initdb.d/init-db.sh:ro
     healthcheck:
-      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "payments", "-d", "payments"]
+      test: ["CMD-SHELL", 'pg_isready -q -h 127.0.0.1 -U "$$(cat /run/secrets/POSTGRES_USER)" -d "$$POSTGRES_DB"']
       interval: 2s
       timeout: 3s
       retries: 30
 
   rabbitmq:
-    image: rabbitmq:4.4-management-alpine
+    image: rabbitmq:4.4-alpine
     hostname: rabbitmq
     environment:
-      RABBITMQ_DEFAULT_USER: payments
-      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-payments}
+      RABBITMQ_NODE_PORT: ${RABBITMQ_PORT:?}
+      RABBITMQ_DEFAULT_VHOST: ${RABBITMQ_VHOST:?}
+    secrets: [RABBITMQ_USER, RABBITMQ_PASSWORD]
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        export RABBITMQ_DEFAULT_USER="$$(cat /run/secrets/RABBITMQ_USER)"
+        export RABBITMQ_DEFAULT_PASS="$$(cat /run/secrets/RABBITMQ_PASSWORD)"
+        exec docker-entrypoint.sh rabbitmq-server
     volumes:
       - rabbitdata:/var/lib/rabbitmq
+      - ./deploy/rabbitmq.conf:/etc/rabbitmq/conf.d/90-payments.conf:ro
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
       interval: 5s
@@ -38,37 +57,33 @@ services:
       retries: 20
 
   api:
-    <<: *app
+    <<: *runtime
     build:
       context: .
       target: runtime
     environment:
-      <<: *settings
-      API_KEY: ${API_KEY:-local-api-key}
-    command:
-      - sh
-      - -ec
-      - |
-        alembic upgrade head
-        exec uvicorn payments_service.main:create_app --factory --host 0.0.0.0 --port 8000
+      <<: *database
+      APP_PORT: ${APP_PORT:?}
+      WEBHOOK_ALLOWED_URLS: ${WEBHOOK_ALLOWED_URLS:-}
+    secrets: [DB_USER, DB_PASSWORD, API_KEY]
+    command: ["sh", "-ec", "alembic upgrade head && exec python -m payments_service.main"]
     depends_on:
       postgres:
         condition: service_healthy
-    ports:
-      - "127.0.0.1:${APP_HOST_PORT:-8000}:8000"
     healthcheck:
-      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8000), 2).close()"]
+      test: ["CMD", "python", "-c", "import os,socket; socket.create_connection(('127.0.0.1', int(os.environ['APP_PORT'])), 2).close()"]
       interval: 3s
       timeout: 4s
       retries: 20
 
   consumer:
-    <<: *app
+    <<: *runtime
     pull_policy: never
     environment:
-      <<: *settings
-      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-payments}
-      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-}
+      <<: [*database, *broker]
+      WEBHOOK_ALLOWED_URLS: ${WEBHOOK_ALLOWED_URLS:-}
+    secrets: [DB_USER, DB_PASSWORD, RABBITMQ_USER, RABBITMQ_PASSWORD, WEBHOOK_SECRET]
+    networks: [default, egress]
     command: ["python", "-m", "payments_service.consumer"]
     stop_grace_period: 25s
     depends_on:
@@ -77,6 +92,29 @@ services:
       rabbitmq:
         condition: service_healthy
 
+networks:
+  default:
+    internal: true
+  egress:
+
 volumes:
   pgdata:
   rabbitdata:
+
+secrets:
+  POSTGRES_USER:
+    environment: POSTGRES_USER
+  POSTGRES_PASSWORD:
+    environment: POSTGRES_PASSWORD
+  DB_USER:
+    environment: DB_USER
+  DB_PASSWORD:
+    environment: DB_PASSWORD
+  RABBITMQ_USER:
+    environment: RABBITMQ_USER
+  RABBITMQ_PASSWORD:
+    environment: RABBITMQ_PASSWORD
+  API_KEY:
+    environment: API_KEY
+  WEBHOOK_SECRET:
+    environment: WEBHOOK_SECRET

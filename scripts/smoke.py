@@ -4,26 +4,30 @@ import asyncio
 import base64
 import hmac
 import json
-import os
 import time
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 from sqlalchemy import text
 
 from payments_service.bootstrap.database import database
-from payments_service.bootstrap.settings import DatabaseSettings
+from payments_service.bootstrap.settings import ApiSettings
 
+SETTINGS = ApiSettings()
+HOOK = urlsplit(SETTINGS.webhook_test_url)
+SECRET = Path("/run/secrets/WEBHOOK_SECRET").read_bytes().strip()
 PATH = "/api/v1/payments"
-HEADERS = {"X-API-Key": os.environ["API_KEY"], "Content-Type": "application/json"}
+HEADERS = {"X-API-Key": SETTINGS.api_key.get_secret_value(), "Content-Type": "application/json"}
 KEY = str(uuid4())
 PAYMENT: dict[str, object] = {
     "amount": "1490.00",
     "currency": "RUB",
     "description": "Order 4815",
     "metadata": {"order_id": "4815"},
-    "webhook_url": "http://api:9090/hook",
+    "webhook_url": SETTINGS.webhook_test_url,
 }
 
 received: list[tuple[float, str, bytes]] = []
@@ -36,9 +40,7 @@ class Shop(BaseHTTPRequestHandler):
         event = self.headers["Webhook-Id"]
         timestamp = self.headers["Webhook-Timestamp"]
         assert abs(time.time() - int(timestamp)) < 60
-        digest = hmac.digest(
-            os.environ["WEBHOOK_SECRET"].encode(), f"{event}.{timestamp}.".encode() + body, "sha256"
-        )
+        digest = hmac.digest(SECRET, f"{event}.{timestamp}.".encode() + body, "sha256")
         signature = "v1," + base64.b64encode(digest).decode()
         assert hmac.compare_digest(self.headers["Webhook-Signature"], signature)
         received.append((time.monotonic(), event, body))
@@ -54,7 +56,7 @@ def request(
     *,
     authenticated: bool = True,
 ) -> tuple[dict[str, object], dict[str, str]]:
-    connection = HTTPConnection("127.0.0.1", 8000, timeout=5)
+    connection = HTTPConnection("127.0.0.1", SETTINGS.app_port, timeout=5)
     headers = HEADERS.copy() if authenticated else {}
     if payload:
         headers["Idempotency-Key"] = KEY
@@ -70,7 +72,7 @@ def request(
 
 
 async def check_delivery(payment_id: UUID) -> None:
-    engine, sessions = database(DatabaseSettings().database_dsn())
+    engine, sessions = database(SETTINGS.database_url())
     try:
         async with asyncio.timeout(5):
             while True:
@@ -92,8 +94,8 @@ async def check_delivery(payment_id: UUID) -> None:
 
 
 def main() -> None:
-    assert os.environ["WEBHOOK_TEST_URL"] == PAYMENT["webhook_url"]
-    with HTTPServer(("0.0.0.0", 9090), Shop) as shop:
+    assert SETTINGS.local_docs and HOOK.hostname == "api" and HOOK.port is not None
+    with HTTPServer(("0.0.0.0", HOOK.port), Shop) as shop:
         shop.timeout = 25
         request("POST", PATH, 401, PAYMENT, authenticated=False)
         started = time.monotonic()

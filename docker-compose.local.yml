@@ -1,0 +1,8 @@
+name: payments-service-local
+services:
+  api:
+    environment:
+      WEBHOOK_TEST_URL: ${WEBHOOK_TEST_URL:-}
+  consumer:
+    environment:
+      WEBHOOK_TEST_URL: ${WEBHOOK_TEST_URL:-}

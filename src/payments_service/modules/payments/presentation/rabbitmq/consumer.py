@@ -9,12 +9,9 @@ from faststream import AckPolicy
 from faststream.rabbit import RabbitBroker, RabbitExchange, RabbitQueue
 from faststream.rabbit.annotations import RabbitMessage
 from pydantic import BaseModel, ConfigDict, ValidationError
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from payments_service.modules.payments.application.ports import Webhooks
 from payments_service.modules.payments.domain.errors import InvalidMessage
 from payments_service.modules.payments.domain.models import Kind, Message
-from payments_service.modules.payments.infrastructure.factory import build_processor
 
 log = logging.getLogger(__name__)
 
@@ -60,10 +57,12 @@ def subscribe(
     broker: RabbitBroker,
     queue: RabbitQueue,
     exchange: RabbitExchange,
-    sessions: async_sessionmaker[AsyncSession],
-    webhooks: Webhooks,
+    process: Callable[[Message], Awaitable[None]],
     quarantine: Callable[[str], Awaitable[None]],
 ) -> None:
+    # One active subscriber, prefetch=1. Slow down consecutive infrastructure failures.
+    retry_delay = 1
+
     @broker.subscriber(
         queue,
         exchange,
@@ -72,23 +71,26 @@ def subscribe(
         decoder=_body,
     )
     async def handle(body: bytes, msg: RabbitMessage) -> None:
+        nonlocal retry_delay
         started = monotonic()
         try:
             try:
                 command = _parse(body, msg)
-                async with sessions() as session:
-                    await build_processor(session, webhooks)(command)
+                await process(command)
+            except InvalidMessage:
+                await quarantine(hashlib.sha256(body).hexdigest())
+            else:
                 log.info(
                     "Handled id=%s elapsed_ms=%.0f",
                     command.message_id,
                     (monotonic() - started) * 1000,
                 )
-            except InvalidMessage:
-                await quarantine(hashlib.sha256(body).hexdigest())
         except Exception as exc:
-            # Failed storage or failed quarantine: no durable successor exists yet.
-            log.warning("Delivery deferred error=%s", type(exc).__name__)
-            await asyncio.sleep(1)
+            # No durable result or confirmed quarantine exists yet.
+            log.warning("Delivery deferred error=%s delay_s=%d", type(exc).__name__, retry_delay)
+            await asyncio.sleep(retry_delay)
+            retry_delay = min(retry_delay * 2, 30)
             await msg.nack(requeue=True)
         else:
+            retry_delay = 1
             await msg.ack()

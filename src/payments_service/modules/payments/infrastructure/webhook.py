@@ -3,6 +3,7 @@ import json
 import re
 import socket
 from base64 import b64encode
+from dataclasses import dataclass
 from datetime import UTC
 from ipaddress import IPv6Address, ip_address
 from time import time
@@ -52,18 +53,15 @@ class _PublicResolver(ThreadedResolver):
         return records
 
 
-class WebhookClient:
-    def __init__(
-        self, *, allowed_urls: tuple[str, ...], test_url: str | None, secret: str | None
-    ) -> None:
-        self._allowed_urls = allowed_urls
-        self._test_url = test_url
-        self._secret = secret.encode() if secret else None
+@dataclass(frozen=True)
+class WebhookPolicy:
+    allowed_urls: tuple[str, ...]
+    test_url: str | None
 
     def validate(self, url: str) -> None:
-        self._destination(url)
+        self.destination(url)
 
-    def _destination(self, url: str) -> URL:
+    def destination(self, url: str) -> URL:
         # Check before parsing: URL normalization may discard empty credentials or controls.
         authority = url.partition("://")[2].partition("/")[0]
         if not url.isprintable() or re.search(r"[\s\\?#]", url) or "@" in authority:
@@ -75,13 +73,21 @@ class WebhookClient:
                 raise InvalidWebhook
         except ValueError:
             raise InvalidWebhook from None
-        if target.scheme == "http" and url == self._test_url:
+        if target.scheme == "http" and url == self.test_url:
             return target
         if target.scheme != "https" or not _public_host(host):
             raise InvalidWebhook
-        if self._allowed_urls and url not in self._allowed_urls:
+        if self.allowed_urls and url not in self.allowed_urls:
             raise InvalidWebhook
         return target
+
+
+class WebhookClient:
+    def __init__(self, policy: WebhookPolicy, *, secret: str) -> None:
+        if not secret:
+            raise ValueError("A signing key is required")
+        self._policy = policy
+        self._secret = secret.encode()
 
     def _headers(self, payment: Payment, body: bytes) -> dict[str, str]:
         event_id = f"completed_{payment.id}"
@@ -91,10 +97,9 @@ class WebhookClient:
             "Webhook-Id": event_id,
             "Webhook-Timestamp": timestamp,
         }
-        if self._secret:
-            signed = f"{event_id}.{timestamp}.".encode() + body
-            digest = hmac.digest(self._secret, signed, "sha256")
-            headers["Webhook-Signature"] = "v1," + b64encode(digest).decode("ascii")
+        signed = f"{event_id}.{timestamp}.".encode() + body
+        digest = hmac.digest(self._secret, signed, "sha256")
+        headers["Webhook-Signature"] = "v1," + b64encode(digest).decode("ascii")
         return headers
 
     async def send(self, payment: Payment) -> str | None:
@@ -114,7 +119,7 @@ class WebhookClient:
             separators=(",", ":"),
         ).encode()
         try:
-            target = self._destination(payment.webhook_url)
+            target = self._policy.destination(payment.webhook_url)
             resolver = _PublicResolver() if target.scheme == "https" else None
             async with (
                 ClientSession(

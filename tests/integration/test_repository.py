@@ -8,8 +8,17 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from payments_service.modules.payments.domain.errors import IdempotencyConflict
-from payments_service.modules.payments.domain.models import Kind, Message, PaymentData, Status
-from payments_service.modules.payments.infrastructure.postgres.repositories import PostgresStore
+from payments_service.modules.payments.domain.models import (
+    Kind,
+    Message,
+    Payment,
+    PaymentData,
+    Status,
+)
+from payments_service.modules.payments.infrastructure.postgres.repositories import (
+    SqlAlchemyOutboxRepository,
+    SqlAlchemyPaymentRepository,
+)
 from payments_service.modules.payments.infrastructure.postgres.tables import OutboxRow
 
 type Sessions = async_sessionmaker[AsyncSession]
@@ -25,7 +34,7 @@ DATA = PaymentData(
 
 async def create(sessions: Sessions, key: str = "payment") -> Message:
     async with sessions.begin() as session:
-        payment, inserted = await PostgresStore(session).create(key, DATA)
+        payment, inserted = await SqlAlchemyPaymentRepository(session).create(key, DATA)
         assert inserted
         return Message(payment_id=payment.id, kind=Kind.PROCESS, attempt_no=1, reason_code=None)
 
@@ -33,31 +42,31 @@ async def create(sessions: Sessions, key: str = "payment") -> Message:
 async def test_replay_uses_jsonb_equality(sessions: Sessions) -> None:
     first = await create(sessions)
     async with sessions.begin() as session:
-        store = PostgresStore(session)
+        payments = SqlAlchemyPaymentRepository(session)
         reordered = DATA.model_copy(update={"metadata": {"flags": [True, False], "order": 4815}})
-        payment, inserted = await store.create("payment", reordered)
+        payment, inserted = await payments.create("payment", reordered)
         assert not inserted
         assert payment.id == first.payment_id
 
         # Python compares True equal to 1. The JSON types must remain distinct.
         changed = DATA.model_copy(update={"metadata": {"order": 4815, "flags": [1, False]}})
         with pytest.raises(IdempotencyConflict):
-            await store.create("payment", changed)
+            await payments.create("payment", changed)
         assert await session.scalar(select(func.count()).select_from(OutboxRow)) == 1
 
 
 async def test_payment_and_first_message_rollback_together(sessions: Sessions) -> None:
     async with sessions() as session:
-        store = PostgresStore(session)
-        payment, _ = await store.create("payment", DATA)
-        first = await store.due()
+        payments = SqlAlchemyPaymentRepository(session)
+        payment, _ = await payments.create("payment", DATA)
+        first = await SqlAlchemyOutboxRepository(session).due()
         assert first is not None and first.payment_id == payment.id
         await session.rollback()
 
     async with sessions.begin() as session:
-        store = PostgresStore(session)
-        assert await store.get(payment.id) is None
-        assert not await store.has_message(first)
+        payments = SqlAlchemyPaymentRepository(session)
+        assert await payments.get(payment.id) is None
+        assert await session.scalar(select(func.count()).select_from(OutboxRow)) == 0
 
 
 async def test_concurrent_results_and_retries_advance_only_once(sessions: Sessions) -> None:
@@ -65,32 +74,46 @@ async def test_concurrent_results_and_retries_advance_only_once(sessions: Sessio
     other = await create(sessions, key="other")
     retry, delay = first.after_failure("HOOK_503")
 
-    async def record_result(status: Status) -> bool:
+    async def record_result(status: Status) -> Payment | None:
         async with sessions.begin() as session:
-            return await PostgresStore(session).set_result(first.payment_id, 1, status)
+            return await SqlAlchemyPaymentRepository(session).set_result(
+                first.payment_id, 1, status
+            )
 
     async def record_failure() -> bool:
         async with sessions.begin() as session:
-            return await PostgresStore(session).finish(
-                first, delivered=False, pending=False, followup=retry, delay=delay
+            return await SqlAlchemyPaymentRepository(session).finish(
+                first, expected_status=winner, followup=(retry, delay)
             )
 
     outcomes = [Status.SUCCEEDED, Status.FAILED] * 5
     results = await asyncio.gather(*(record_result(status) for status in outcomes))
-    assert sum(results) == 1
-    winner = outcomes[results.index(True)]
+    winners = [
+        (status, result)
+        for status, result in zip(outcomes, results, strict=True)
+        if result is not None
+    ]
+    assert len(winners) == 1
+    winner, returned = winners[0]
+    assert returned.id == first.payment_id and returned.status is winner
+    assert returned.processed_at is not None
     retries = await asyncio.gather(*(record_failure() for _ in range(10)))
     assert sum(retries) == 1
 
     async with sessions.begin() as session:
-        store = PostgresStore(session)
-        assert not await store.finish(first, delivered=True, pending=False, followup=None, delay=0)
-        payment = await store.get(first.payment_id)
-        assert payment is not None and payment.status is winner
+        payments = SqlAlchemyPaymentRepository(session)
+        assert not await payments.finish(first, expected_status=winner, followup=None)
+        payment = await payments.get(first.payment_id)
+        assert (
+            payment and payment.status is winner and payment.processed_at == returned.processed_at
+        )
         assert payment.attempts_done == 1 and payment.notified_at is None
-        assert await store.has_message(retry)
-        assert not await store.has_message(retry.model_copy(update={"reason_code": "HOOK_500"}))
-        unaffected = await store.get(other.payment_id)
+        assert await payments.get_for_processing(retry) == payment
+        assert (
+            await payments.get_for_processing(retry.model_copy(update={"reason_code": "HOOK_500"}))
+            is None
+        )
+        unaffected = await payments.get(other.payment_id)
         assert unaffected is not None and unaffected.status is Status.PENDING
         assert unaffected.attempts_done == 0
         assert await session.scalar(select(func.count()).select_from(OutboxRow)) == 3
@@ -103,19 +126,19 @@ async def test_failed_outbox_insert_does_not_consume_attempt(sessions: Sessions)
 
     with pytest.raises(IntegrityError):
         async with sessions.begin() as session:
-            await PostgresStore(session).finish(
-                first, delivered=False, pending=True, followup=invalid, delay=delay
+            await SqlAlchemyPaymentRepository(session).finish(
+                first, expected_status=Status.PENDING, followup=(invalid, delay)
             )
 
     async with sessions.begin() as session:
-        store = PostgresStore(session)
-        payment = await store.get(first.payment_id)
+        payments = SqlAlchemyPaymentRepository(session)
+        payment = await payments.get(first.payment_id)
         assert payment is not None and payment.attempts_done == 0
-        assert await store.finish(first, delivered=False, pending=True, followup=retry, delay=delay)
-        assert not await store.set_result(first.payment_id, 1, Status.FAILED)
-        assert await store.set_result(first.payment_id, 2, Status.SUCCEEDED)
-        assert await store.finish(retry, delivered=True, pending=False, followup=None, delay=0)
-        completed = await store.get(first.payment_id)
+        assert await payments.finish(first, expected_status=Status.PENDING, followup=(retry, delay))
+        assert await payments.set_result(first.payment_id, 1, Status.FAILED) is None
+        assert await payments.set_result(first.payment_id, 2, Status.SUCCEEDED)
+        assert await payments.finish(retry, expected_status=Status.SUCCEEDED, followup=None)
+        completed = await payments.get(first.payment_id)
         assert completed is not None and completed.status is Status.SUCCEEDED
         assert completed.notified_at is not None and completed.attempts_done == 2
 
@@ -125,14 +148,15 @@ async def test_webhook_failures_preserve_decline_and_schedule_dead_letter(
 ) -> None:
     first = await create(sessions)
     async with sessions.begin() as session:
-        store = PostgresStore(session)
-        assert await store.set_result(first.payment_id, 1, Status.FAILED)
-        await store.published(first)
+        payments = SqlAlchemyPaymentRepository(session)
+        assert await payments.set_result(first.payment_id, 1, Status.FAILED)
+        outbox = SqlAlchemyOutboxRepository(session)
+        await outbox.published(first)
         message = first
         for seconds in (2, 4, 0):
             followup, delay = message.after_failure("HOOK_503")
-            assert await store.finish(
-                message, delivered=False, pending=False, followup=followup, delay=delay
+            assert await payments.finish(
+                message, expected_status=Status.FAILED, followup=(followup, delay)
             )
             row = await session.get(
                 OutboxRow, (followup.payment_id, followup.kind, followup.attempt_no)
@@ -141,8 +165,8 @@ async def test_webhook_failures_preserve_decline_and_schedule_dead_letter(
             assert row.available_at - row.created_at == timedelta(seconds=seconds)
             message = followup
         assert message.kind is Kind.DEAD and message.attempt_no == 3
-        assert await store.due() == message
-        payment = await store.get(first.payment_id)
+        assert await outbox.due() == message
+        payment = await payments.get(first.payment_id)
         assert payment is not None and payment.status is Status.FAILED
         assert payment.attempts_done == 3 and payment.notified_at is None
 
@@ -151,13 +175,13 @@ async def test_publish_failure_defers_only_its_unpublished_row(sessions: Session
     first = await create(sessions)
     second = await create(sessions, key="other")
     async with sessions.begin() as session:
-        store = PostgresStore(session)
-        assert await store.due() == first
-        await store.postpone(first)
-        assert await store.due() == second
-        await store.published(second)
-        await store.postpone(second)
-        assert await store.due() is None
+        outbox = SqlAlchemyOutboxRepository(session)
+        assert await outbox.due() == first
+        await outbox.postpone(first)
+        assert await outbox.due() == second
+        await outbox.published(second)
+        await outbox.postpone(second)
+        assert await outbox.due() is None
         first_row = await session.get(OutboxRow, (first.payment_id, first.kind, 1))
         assert first_row is not None and first_row.publish_failures == 1
         assert first_row.published_at is None
@@ -170,14 +194,14 @@ async def test_attempt_must_match_the_persisted_stage(sessions: Sessions) -> Non
     first = await create(sessions)
     retry, delay = first.after_failure("GATEWAY_TIMEOUT")
     async with sessions.begin() as session:
-        store = PostgresStore(session)
-        assert not await store.finish(first, delivered=True, pending=False, followup=None, delay=0)
-        assert await store.set_result(first.payment_id, 1, Status.SUCCEEDED)
-        assert not await store.finish(
-            first, delivered=False, pending=True, followup=retry, delay=delay
+        payments = SqlAlchemyPaymentRepository(session)
+        assert not await payments.finish(first, expected_status=Status.SUCCEEDED, followup=None)
+        assert await payments.set_result(first.payment_id, 1, Status.SUCCEEDED)
+        assert not await payments.finish(
+            first, expected_status=Status.PENDING, followup=(retry, delay)
         )
-        assert not await store.has_message(retry)
-        assert await store.finish(first, delivered=True, pending=False, followup=None, delay=0)
+        assert await payments.get_for_processing(retry) is None
+        assert await payments.finish(first, expected_status=Status.SUCCEEDED, followup=None)
 
 
 @pytest.mark.parametrize(
@@ -187,9 +211,9 @@ async def test_attempt_must_match_the_persisted_stage(sessions: Sessions) -> Non
 async def test_publish_backoff_is_bounded(sessions: Sessions, failures: int, seconds: int) -> None:
     message = await create(sessions)
     async with sessions.begin() as session:
-        store = PostgresStore(session)
+        outbox = SqlAlchemyOutboxRepository(session)
         await session.execute(update(OutboxRow).values(publish_failures=failures))
-        await store.postpone(message)
+        await outbox.postpone(message)
         row = await session.get(OutboxRow, (message.payment_id, message.kind, 1))
         assert row is not None and row.publish_failures == failures + 1
         now = await session.scalar(select(func.now()))

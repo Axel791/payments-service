@@ -29,7 +29,7 @@ def _due() -> ColumnElement[bool]:
     return and_(OutboxRow.published_at.is_(None), OutboxRow.available_at <= func.now())
 
 
-class PostgresStore:
+class SqlAlchemyPaymentRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
@@ -81,11 +81,16 @@ class PostgresStore:
         row = (await self._session.execute(query)).mappings().one_or_none()
         return Payment.model_validate(row) if row is not None else None
 
-    async def has_message(self, message: Message) -> bool:
-        query = select(OutboxRow.payment_id).where(_matches(message))
-        return await self._session.scalar(query) is not None
+    async def get_for_processing(self, message: Message) -> Payment | None:
+        query = (
+            select(PaymentRow.__table__)
+            .join(OutboxRow.__table__, OutboxRow.payment_id == PaymentRow.id)
+            .where(_matches(message))
+        )
+        row = (await self._session.execute(query)).mappings().one_or_none()
+        return Payment.model_validate(row) if row is not None else None
 
-    async def set_result(self, payment_id: UUID, attempt: int, status: Status) -> bool:
+    async def set_result(self, payment_id: UUID, attempt: int, status: Status) -> Payment | None:
         statement = (
             update(PaymentRow)
             .where(
@@ -94,18 +99,17 @@ class PostgresStore:
                 PaymentRow.attempts_done == attempt - 1,
             )
             .values(status=status, processed_at=func.now())
-            .returning(PaymentRow.id)
+            .returning(PaymentRow.__table__)
         )
-        return await self._session.scalar(statement) is not None
+        row = (await self._session.execute(statement)).mappings().one_or_none()
+        return Payment.model_validate(row) if row is not None else None
 
     async def finish(
         self,
         message: Message,
         *,
-        delivered: bool,
-        pending: bool,
-        followup: Message | None,
-        delay: int,
+        expected_status: Status,
+        followup: tuple[Message, int] | None,
     ) -> bool:
         advance = (
             update(PaymentRow)
@@ -113,19 +117,18 @@ class PostgresStore:
                 PaymentRow.id == message.payment_id,
                 PaymentRow.attempts_done == message.attempt_no - 1,
                 PaymentRow.notified_at.is_(None),
-                PaymentRow.status == Status.PENDING
-                if pending
-                else PaymentRow.status.in_((Status.SUCCEEDED, Status.FAILED)),
+                PaymentRow.status == expected_status,
             )
             .values(
                 attempts_done=message.attempt_no,
-                notified_at=func.now() if delivered else None,
+                notified_at=func.now() if followup is None else None,
             )
             .returning(PaymentRow.id)
         )
         if followup is None:
             return await self._session.scalar(advance) is not None
 
+        next_message, delay = followup
         advanced = advance.cte("advanced")
         schedule = (
             insert(OutboxRow)
@@ -133,15 +136,20 @@ class PostgresStore:
                 ["payment_id", "kind", "attempt_no", "reason_code", "available_at"],
                 select(
                     advanced.c.id,
-                    literal(followup.kind.value),
-                    literal(followup.attempt_no),
-                    literal(followup.reason_code),
+                    literal(next_message.kind.value),
+                    literal(next_message.attempt_no),
+                    literal(next_message.reason_code),
                     func.now() + timedelta(seconds=delay),
                 ),
             )
             .returning(OutboxRow.payment_id)
         )
         return await self._session.scalar(schedule) is not None
+
+
+class SqlAlchemyOutboxRepository:
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
 
     async def due(self) -> Message | None:
         query = (

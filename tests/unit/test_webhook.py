@@ -6,7 +6,7 @@ from aiohttp import ThreadedResolver
 from aiohttp.abc import ResolveResult
 
 from payments_service.modules.payments.domain.errors import InvalidWebhook
-from payments_service.modules.payments.infrastructure.webhook import WebhookClient, _PublicResolver
+from payments_service.modules.payments.infrastructure.webhook import WebhookPolicy, _PublicResolver
 
 
 @pytest.mark.parametrize(
@@ -23,7 +23,7 @@ def test_public_https_is_accepted_without_dns(url: str, monkeypatch: pytest.Monk
         pytest.fail("DNS resolution during payment creation")
 
     monkeypatch.setattr(socket, "getaddrinfo", unexpected_lookup)
-    WebhookClient(allowed_urls=(), test_url=None, secret=None).validate(url)
+    WebhookPolicy(allowed_urls=(), test_url=None).validate(url)
 
 
 @pytest.mark.parametrize(
@@ -66,7 +66,7 @@ def test_public_https_is_accepted_without_dns(url: str, monkeypatch: pytest.Monk
     ],
 )
 def test_allowlist_never_overrides_public_address_policy(url: str) -> None:
-    client = WebhookClient(allowed_urls=(url,), test_url=None, secret=None)
+    client = WebhookPolicy(allowed_urls=(url,), test_url=None)
     with pytest.raises(InvalidWebhook):
         client.validate(url)
 
@@ -74,7 +74,7 @@ def test_allowlist_never_overrides_public_address_policy(url: str) -> None:
 def test_only_the_exact_configured_urls_are_permitted() -> None:
     url = "https://shop.example/hooks"
     local = "http://host.docker.internal:8001/hooks"
-    client = WebhookClient(allowed_urls=(url,), test_url=local, secret=None)
+    client = WebhookPolicy(allowed_urls=(url,), test_url=local)
     client.validate(url)
     client.validate(local)
     for other in (

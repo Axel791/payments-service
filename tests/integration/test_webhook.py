@@ -13,7 +13,7 @@ from aiohttp.test_utils import TestServer as LocalServer
 
 from payments_service.modules.payments.domain.models import Payment, Status
 from payments_service.modules.payments.infrastructure import webhook
-from payments_service.modules.payments.infrastructure.webhook import WebhookClient
+from payments_service.modules.payments.infrastructure.webhook import WebhookClient, WebhookPolicy
 
 
 def completed_payment(url: str, status: Status = Status.SUCCEEDED) -> Payment:
@@ -46,7 +46,7 @@ async def test_retry_preserves_event_and_signs_each_attempt(
     monkeypatch.setattr(webhook, "time", lambda: next(times))
     async with LocalServer(app) as server:
         url = str(server.make_url("/hooks"))
-        client = WebhookClient(allowed_urls=(), test_url=url, secret="test-secret")
+        client = WebhookClient(WebhookPolicy(allowed_urls=(), test_url=url), secret="test-secret")
         payment = completed_payment(url)
         assert await client.send(payment) == "HOOK_503"
         assert await client.send(payment.model_copy(update={"attempts_done": 1})) is None
@@ -75,12 +75,12 @@ async def test_retry_preserves_event_and_signs_each_attempt(
         assert not hmac.compare_digest(digest, hmac.digest(b"test-secret", tampered, "sha256"))
 
 
-async def test_refusal_sent_without_signature_and_redirect_not_followed() -> None:
+async def test_refusal_is_signed_and_redirect_not_followed() -> None:
     paths: list[str] = []
 
     async def receive(request: web.Request) -> web.Response:
         paths.append(request.path)
-        assert "Webhook-Signature" not in request.headers
+        assert request.headers["Webhook-Signature"].startswith("v1,")
         assert (await request.json())["status"] == "failed"
         return web.Response(status=307, headers={"Location": "/other"})
 
@@ -88,7 +88,7 @@ async def test_refusal_sent_without_signature_and_redirect_not_followed() -> Non
     app.router.add_post("/{path}", receive)
     async with LocalServer(app) as server:
         url = str(server.make_url("/hooks"))
-        client = WebhookClient(allowed_urls=(), test_url=url, secret=None)
+        client = WebhookClient(WebhookPolicy(allowed_urls=(), test_url=url), secret="test-secret")
         assert await client.send(completed_payment(url, Status.FAILED)) == "HOOK_307"
         assert (
             await client.send(completed_payment(str(server.make_url("/other"))))
@@ -115,12 +115,12 @@ async def test_timeout_and_connection_failure_are_retryable(
     app.router.add_post("/disconnect", disconnect)
     async with LocalServer(app) as server:
         url = str(server.make_url("/disconnect"))
-        client = WebhookClient(allowed_urls=(), test_url=url, secret=None)
+        client = WebhookClient(WebhookPolicy(allowed_urls=(), test_url=url), secret="test-secret")
         assert await client.send(completed_payment(url)) == "HOOK_NETWORK"
 
         monkeypatch.setattr(webhook, "_TIMEOUT_SECONDS", 0.05)
         url = str(server.make_url("/hooks"))
-        client = WebhookClient(allowed_urls=(), test_url=url, secret=None)
+        client = WebhookClient(WebhookPolicy(allowed_urls=(), test_url=url), secret="test-secret")
         assert await client.send(completed_payment(url)) == "HOOK_TIMEOUT"
 
 
@@ -134,7 +134,7 @@ async def test_private_dns_answer_blocks_delivery(monkeypatch: pytest.MonkeyPatc
         return [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("127.0.0.1", port))]
 
     monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", resolve)
-    client = WebhookClient(allowed_urls=(), test_url=None, secret=None)
+    client = WebhookClient(WebhookPolicy(allowed_urls=(), test_url=None), secret="test-secret")
     payment = completed_payment("https://shop.example/hooks")
     assert await client.send(payment) == "HOOK_INVALID_URL"
     assert lookups == ["shop.example"]
